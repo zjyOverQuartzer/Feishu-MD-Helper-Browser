@@ -1,0 +1,4 @@
+markdown-it-py>=3,<5
+playwright>=1.48,<2
+Pillow>=10.4,<13
+pytest>=8,<10
