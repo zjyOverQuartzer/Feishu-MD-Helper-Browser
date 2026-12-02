@@ -630,6 +630,24 @@ def test_editor_does_not_bind_to_outer_shell_during_delayed_body_load(page):
     assert editor.snapshot()["text"] == "正文"
 
 
+def test_code_language_repair_waits_for_real_body_instead_of_toolbar(tmp_path, page):
+    from app.code_languages import CodeLanguageRepair
+
+    source = tmp_path / "slow.md"
+    source.write_text("```java\nConnection getConnection()\n```\n", encoding="utf-8")
+    page.set_content("""<div id="docx" class="garr-container-docx"><div contenteditable="true">工具栏</div>
+      <div class="page-block-children"></div></div><script>
+      setTimeout(()=>{const body=document.querySelector('.page-block-children');body.innerHTML=`
+        <div data-block-type="code" data-record-id="code-one"><div class="code-block-header" contenteditable="false">
+        <button class="code-block-header-btn"><span>Plain Text</span></button></div>
+        <div class="code-block-zone-container" contenteditable="true">Connection getConnection()</div></div>`;
+        const button=body.querySelector('button');button.onclick=()=>{const item=document.createElement('div');
+        item.setAttribute('role','menuitem');item.innerText='Java';item.onclick=()=>{button.querySelector('span').innerText='Java';item.remove();};document.body.append(item);};
+      },1200);</script>""")
+    result = CodeLanguageRepair(page, source, allow_local_test=True).run()
+    assert result == {"changed":1, "already":0, "skipped":0}
+    assert page.locator('.code-block-header-btn span').inner_text() == "Java"
+    assert page.locator('.code-block-zone-container').inner_text() == "Connection getConnection()"
 
 
 def test_recovery_waits_past_three_incomplete_scans(tmp_path, monkeypatch):
@@ -758,12 +776,86 @@ def test_recovery_stops_when_user_interacts_during_wait(monkeypatch):
     assert item["status"] == "UNKNOWN"
 
 
+def test_code_language_repair_matches_content_and_is_idempotent(tmp_path, page):
+    from app.code_languages import CodeLanguageRepair
+
+    source = tmp_path / "code.md"
+    source.write_text("```mysql\nSELECT id FROM sample;\n```\n\n```java\nConnection getConnection()\n```\n", encoding="utf-8")
+    page.set_content("""<div id="docx"><div id="editor" data-fmh-editor contenteditable="true">
+      <div data-block-type="code" data-record-id="sql-code"><div class="code-block-header" contenteditable="false">
+        <button class="code-block-header-btn"><span>Plain Text</span></button></div>
+        <div class="code-block-zone-container" contenteditable="true">SELECT id FROM sample;</div></div>
+      <div data-block-type="code" data-record-id="java-code"><div class="code-block-header" contenteditable="false">
+        <button class="code-block-header-btn"><span>Plain Text</span></button></div>
+        <div class="code-block-zone-container" contenteditable="true">Connection getConnection()</div></div>
+      </div></div><script>
+      window.languageClicks=0;
+      for(const button of document.querySelectorAll('.code-block-header-btn')) button.onclick=()=>{
+        const old=document.querySelector('#language-menu');if(old){old.remove();return;}
+        const menu=document.createElement('ul');menu.id='language-menu';
+        for(const language of ['SQL','Java']){const item=document.createElement('li');item.setAttribute('role','menuitem');
+          item.textContent=language;item.onclick=()=>{button.querySelector('span').textContent=language;window.languageClicks++;menu.remove();};menu.append(item);}
+        document.body.append(menu);
+      };
+      </script>""")
+    messages = []
+    repair = CodeLanguageRepair(page, source, allow_local_test=True, progress=messages.append)
+    assert repair.run() == {"changed":2, "already":0, "skipped":0}
+    assert page.locator('.code-block-header-btn span').all_inner_texts() == ["SQL", "Java"]
+    assert page.locator('.code-block-zone-container').all_inner_texts() == ["SELECT id FROM sample;", "Connection getConnection()"]
+    assert repair.run() == {"changed":0, "already":2, "skipped":0}
+    assert page.evaluate("window.languageClicks") == 2
 
 
+def test_code_language_repair_waits_for_temporary_rerender_to_settle(tmp_path, page):
+    from app.code_languages import CodeLanguageRepair
+
+    source = tmp_path / "code.md"
+    source.write_text("```java\nConnection getConnection()\n```\n", encoding="utf-8")
+    page.set_content("""<div id="docx"><div id="editor" data-fmh-editor contenteditable="true">
+      <div data-block-type="code" data-record-id="one"><div class="code-block-header" contenteditable="false">
+      <button class="code-block-header-btn"><span>Plain Text</span></button></div>
+      <div class="code-block-zone-container" contenteditable="true">Connection getConnection()</div></div>
+      </div></div><script>
+      const button=document.querySelector('button'), zone=document.querySelector('.code-block-zone-container');
+      button.onclick=()=>{const item=document.createElement('div');item.setAttribute('role','menuitem');item.innerText='Java';
+        item.onclick=()=>{button.querySelector('span').innerText='Java';zone.innerText='Connection getConnection()临时渲染';
+          setTimeout(()=>zone.innerText='Connection getConnection()',700);item.remove();};document.body.append(item);};
+      </script>""")
+    result = CodeLanguageRepair(page, source, allow_local_test=True).run()
+    assert result == {"changed":1, "already":0, "skipped":0}
+    assert page.locator('.code-block-zone-container').inner_text() == "Connection getConnection()"
 
 
+def test_code_language_mapping_rejects_ambiguous_fragments():
+    from app.code_languages import CodeSpec, match_code_blocks
+
+    specs = [CodeSpec(0, 1, "java", "sameuniquecontent"), CodeSpec(1, 4, "sql", "sameuniquecontent")]
+    with pytest.raises(EditorError, match="无法唯一匹配"):
+        match_code_blocks(specs, {"first":{"sameuniquecontent"}, "second":{"sameuniquecontent"}})
 
 
+def test_code_language_waits_for_complete_document_not_stable_partial_text(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import app.code_languages as code_languages
+
+    source = tmp_path / "slow.md"
+    source.write_text("```java\npublic class Ready {}\n```\n", encoding="utf-8")
+    class Page:
+        url = "http://127.0.0.1/docx/test"
+        elapsed_ms = 0
+        def wait_for_timeout(self, delay): self.elapsed_ms += delay
+    class SlowEditor:
+        attempts = 0
+        def scan_document_text(self, **_):
+            self.attempts += 1
+            return "前文publicclassReady{}" if self.attempts >= 3 else "前文"
+        def guard_changed(self): return False
+    page, editor = Page(), SlowEditor()
+    monkeypatch.setattr(code_languages, "time", SimpleNamespace(monotonic=lambda: page.elapsed_ms / 1000))
+    repair = code_languages.CodeLanguageRepair(page, source, allow_local_test=True)
+    assert repair._stable_text(editor) == "前文publicclassReady{}"
+    assert editor.attempts == 4
 
 
 def test_existing_image_journal_is_read_without_creating_a_new_task(tmp_path, page):

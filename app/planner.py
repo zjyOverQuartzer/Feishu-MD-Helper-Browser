@@ -25,6 +25,9 @@ class PlanError(Exception):
     pass
 
 
+def normalize_code_language(language):
+    language = (language or "").strip().lower()
+    return {"mysql": "sql"}.get(language, language)
 
 
 @dataclass
@@ -119,6 +122,15 @@ class _Sanitizer(HTMLParser):
             start = dict(attrs).get("start", "")
             if str(start).isdigit():
                 attributes = f' start="{start}"'
+        elif tag == "code":
+            # Preserve only a safe language class from fenced Markdown.
+            # Feishu supports SQL but does not recognize the MySQL alias.
+            for value in (dict(attrs).get("class") or "").split():
+                match = re.fullmatch(r"language-([A-Za-z0-9][A-Za-z0-9_+.-]{0,39})", value)
+                if match:
+                    language = normalize_code_language(match.group(1))
+                    attributes = f' class="language-{language}"'
+                    break
         self.parts.append(f"<{tag}{attributes}>")
         if tag in ("br", "hr"):
             self.text_parts.append("\n")

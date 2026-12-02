@@ -11,8 +11,9 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .browser import BrowserSession, data_root
+from .code_languages import CodeLanguageRepair
 from .engine import TaskRunner
-from .journal import open_journal
+from .journal import existing_journal, open_journal
 from .planner import build_plan
 
 
@@ -60,6 +61,12 @@ class BrowserWorker(threading.Thread):
                         page = self.session.open(options["browser"], initial_url=options.get("initial_url"))
                         self.events.put(("opened", None))
                         page.bring_to_front()
+                    elif action == "code_languages":
+                        page = self.session.target()
+                        record = existing_journal(data_root() / "tasks", options["path"], options["mode"], page.url)
+                        self.events.put(("code_target", {"url": page.url, "record": record}))
+                        CodeLanguageRepair(page, options["path"], cancel=self.cancel,
+                                           progress=lambda message: self.events.put(("code_log", message))).run()
                     else:
                         page = self.session.target()
                         journal, record, plan, _ = open_journal(
@@ -188,6 +195,8 @@ class Application(tk.Tk):
         self.retry_button.pack(side="left", padx=(0, 6))
         self.verify_button = ttk.Button(controls, text="刷新后复核", command=lambda: self._start("verify"))
         self.verify_button.pack(side="left", padx=(0, 6))
+        self.code_button = ttk.Button(controls, text="恢复代码语言", command=lambda: self._start("code_languages"))
+        self.code_button.pack(side="left", padx=(0, 6))
         self.stop_button = ttk.Button(controls, text="停止", command=self._stop, state="disabled")
         self.stop_button.pack(side="left")
         self.log = tk.Text(result, height=4, wrap="word", state="disabled", relief="flat", background="#f5f7fb",
@@ -251,7 +260,7 @@ class Application(tk.Tk):
     def _set_busy(self, value):
         self.busy = value
         for widget in (self.file_button, self.folder_button, self.open_button, self.start_button, self.retry_button,
-                       self.verify_button, self.radio_import, self.radio_repair):
+                       self.verify_button, self.code_button, self.radio_import, self.radio_repair):
             widget.configure(state="disabled" if value else "normal")
         self.file_combo.configure(state="disabled" if value else "readonly")
         self.browser_combo.configure(state="disabled" if value or self.opened else "readonly")
@@ -352,6 +361,15 @@ class Application(tk.Tk):
                     self._rows(self.record["images"])
                     for warning in value["warnings"]:
                         self._append(warning)
+                elif kind == "code_target":
+                    self.target.set("目标文档：" + value["url"])
+                    self.record = value["record"]
+                    self._rows(self.record["images"] if self.record else [])
+                    if not self.record:
+                        self.progress.configure(value=0)
+                        self._append("当前仅处理代码块；没有对应的图片任务记录。")
+                elif kind == "code_log":
+                    self._append(value)
                 elif kind == "progress":
                     message, self.record = value
                     images = self.record["images"]

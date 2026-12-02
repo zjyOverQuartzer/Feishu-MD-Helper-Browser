@@ -46,8 +46,23 @@ def test_tables_and_formatting_remain_in_html(tmp_path):
     assert plan.images[0].marker in plan.rich_html
 
 
+@pytest.mark.parametrize("language,expected", [
+    ("java", "java"), ("JAVA", "java"), ("mysql", "sql"), ("xml", "xml"), ("properties", "properties"),
+])
+def test_fenced_code_preserves_a_safe_feishu_language_class(tmp_path, language, expected):
+    path = tmp_path / "code.md"
+    path.write_text(f"```{language}\nexample code\n```\n", encoding="utf-8")
+    plan = build_plan(path)
+    assert f'<pre><code class="language-{expected}">' in plan.rich_html
+    assert "example code" in plan.plain_text
 
 
+def test_code_language_sanitization_drops_other_attributes(tmp_path):
+    path = tmp_path / "code.md"
+    path.write_text('<pre><code class="language-java other" onclick="run()">x</code></pre>', encoding="utf-8")
+    result = build_plan(path).rich_html
+    assert '<code class="language-java">' in result
+    assert "onclick" not in result and "other" not in result
 
 
 def test_source_change_changes_sha_but_not_fixed_marker(tmp_path):
