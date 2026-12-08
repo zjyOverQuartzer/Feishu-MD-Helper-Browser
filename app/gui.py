@@ -22,6 +22,32 @@ STATUS = {
     "RELOADED": "刷新后已显示", "VERIFIED": "刷新复核通过", "FAILED": "失败", "UNKNOWN": "待人工检查",
 }
 
+COLORS = {
+    "page": "#F3F6FF", "card": "#FFFFFF", "ink": "#17233B", "muted": "#51627D",
+    "line": "#DCE4F3", "blue": "#315EFB", "blue_dark": "#254BCB", "blue_pale": "#EDF2FF",
+    "teal": "#087A70", "teal_pale": "#E6F8F3", "orange": "#B63E1D",
+    "orange_pale": "#FFF1E8", "purple": "#6D46B5", "purple_pale": "#F1ECFF",
+}
+
+
+def image_counts(images):
+    """Keep displayed, failed and uncertain images distinct in the workbench."""
+    counts = {key: 0 for key in ("displayed", "pending", "inserting", "failed", "unknown")}
+    for image in images:
+        status = image.get("status", "PENDING")
+        if status in ("DISPLAYED", "RELOADED", "VERIFIED"):
+            counts["displayed"] += 1
+        elif status == "FAILED":
+            counts["failed"] += 1
+        elif status == "UNKNOWN":
+            counts["unknown"] += 1
+        elif status == "INSERTING":
+            counts["inserting"] += 1
+        else:
+            counts["pending"] += 1
+    counts["total"] = len(images)
+    return counts
+
 
 class BrowserWorker(threading.Thread):
     def __init__(self, commands, events, answers, cancel):
@@ -91,21 +117,26 @@ class Application(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("飞书 Markdown 图片助手 · 网页版")
-        self.geometry("1120x780")
-        self.minsize(780, 620)
-        self.configure(bg="#f3f5f9")
+        self.geometry("1180x820")
+        self.minsize(720, 560)
+        self.configure(bg=COLORS["page"])
         self.path = tk.StringVar()
         self.browser = tk.StringVar(value="Microsoft Edge")
         self.mode = tk.StringVar(value="import")
         self.paste = tk.StringVar(value="自动模拟粘贴")
         self.summary = tk.StringVar(value="请选择 Markdown 文件")
         self.status = tk.StringVar(value="准备就绪")
+        self.latest_message = tk.StringVar(value="")
         self.target = tk.StringVar(value="目标文档：尚未选择")
         self.opened = False
         self.busy = False
         self.record = None
         self.closing = False
         self.manual_dialog = None
+        self._images = {}
+        self._layout_job = None
+        self._wide_layout = None
+        self._wide_actions = None
         self.commands, self.events, self.answers = queue.Queue(), queue.Queue(), queue.Queue()
         self.cancel = threading.Event()
         self.worker = BrowserWorker(self.commands, self.events, self.answers, self.cancel)
@@ -118,91 +149,235 @@ class Application(tk.Tk):
         style = ttk.Style(self)
         if "clam" in style.theme_names():
             style.theme_use("clam")
-        style.configure("TFrame", background="#f3f5f9")
-        style.configure("Card.TFrame", background="white")
-        style.configure("TLabel", background="#f3f5f9", foreground="#24324a", font=("Microsoft YaHei UI", 9))
-        style.configure("Card.TLabel", background="white", foreground="#24324a")
-        style.configure("Heading.TLabel", background="#f3f5f9", foreground="#13213b", font=("Microsoft YaHei UI", 17, "bold"))
-        style.configure("Section.TLabel", background="white", foreground="#182b4b", font=("Microsoft YaHei UI", 10, "bold"))
-        style.configure("TRadiobutton", background="white", font=("Microsoft YaHei UI", 9))
-        style.configure("TButton", font=("Microsoft YaHei UI", 9), padding=(10, 5))
-        style.configure("Primary.TButton", foreground="white", background="#315efb")
-        style.map("Primary.TButton", background=[("disabled", "#9aa9dc"), ("active", "#254ad2")])
-        style.configure("Treeview", rowheight=27, font=("Microsoft YaHei UI", 9))
-        style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 9, "bold"))
-        shell = ttk.Frame(self, padding=(22, 16))
-        shell.pack(fill="both", expand=True)
-        ttk.Label(shell, text="飞书 Markdown 图片助手", style="Heading.TLabel").pack(anchor="w")
-        ttk.Label(shell, text="网页版 · 在自己的浏览器中登录飞书，用粘贴插入正文和图片").pack(anchor="w", pady=(2, 12))
+        style.configure("TFrame", background=COLORS["page"])
+        style.configure("Card.TFrame", background=COLORS["card"])
+        style.configure("TLabel", background=COLORS["page"], foreground=COLORS["ink"], font=("Microsoft YaHei UI", 10))
+        style.configure("Card.TLabel", background=COLORS["card"], foreground=COLORS["ink"])
+        style.configure("Muted.TLabel", background=COLORS["card"], foreground=COLORS["muted"], font=("Microsoft YaHei UI", 9))
+        style.configure("Heading.TLabel", foreground=COLORS["ink"], font=("Microsoft YaHei UI", 19, "bold"))
+        style.configure("Section.TLabel", background=COLORS["card"], foreground=COLORS["ink"], font=("Microsoft YaHei UI", 12, "bold"))
+        style.configure("TRadiobutton", background=COLORS["card"], foreground=COLORS["ink"], font=("Microsoft YaHei UI", 10), padding=(0, 3))
+        style.map("TRadiobutton", background=[("active", COLORS["card"])], foreground=[("disabled", "#66758C")])
+        style.configure("TButton", font=("Microsoft YaHei UI", 10), padding=(12, 7), background="#F2F5FC",
+                        foreground=COLORS["ink"], bordercolor=COLORS["line"], focusthickness=2)
+        style.map("TButton", background=[("disabled", "#EDF0F5"), ("active", "#E4EBFA")],
+                  foreground=[("disabled", "#66758C")])
+        style.configure("Primary.TButton", foreground="white", background=COLORS["blue"], bordercolor=COLORS["blue"])
+        style.map("Primary.TButton", foreground=[("disabled", "#455673"), ("!disabled", "white")],
+                  background=[("disabled", "#DCE3F1"), ("active", COLORS["blue_dark"])],
+                  bordercolor=[("disabled", "#DCE3F1"), ("active", COLORS["blue_dark"])])
+        style.configure("TCombobox", padding=5, font=("Microsoft YaHei UI", 10), fieldbackground="white")
+        style.map("TCombobox", fieldbackground=[("readonly", "white"), ("disabled", "#EDF0F5")],
+                  foreground=[("disabled", "#66758C")])
+        style.configure("Treeview", rowheight=max(30, round(30 * float(self.tk.call("tk", "scaling")) / 1.33)),
+                        font=("Microsoft YaHei UI", 10), background="white", fieldbackground="white",
+                        foreground=COLORS["ink"], bordercolor=COLORS["line"], relief="flat")
+        style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 9, "bold"),
+                        background="#EDF2FB", foreground=COLORS["ink"], relief="flat", padding=(5, 7))
+        style.map("Treeview", background=[("selected", COLORS["blue"])], foreground=[("selected", "white")])
+        style.configure("Workbench.Horizontal.TProgressbar", background=COLORS["blue"], troughcolor="#E6ECFA",
+                        bordercolor="#E6ECFA", lightcolor=COLORS["blue"], darkcolor=COLORS["blue"], thickness=8)
 
-        doc = ttk.Frame(shell, style="Card.TFrame", padding=14)
-        doc.pack(fill="x", pady=(0, 9))
-        ttk.Label(doc, text="1  选择 Markdown", style="Section.TLabel").grid(row=0, column=0, sticky="w", columnspan=4)
-        self.file_combo = ttk.Combobox(doc, textvariable=self.path, state="readonly")
-        self.file_combo.grid(row=1, column=0, sticky="ew", pady=(8, 5), padx=(0, 8))
+        header = ttk.Frame(self, padding=(24, 16, 24, 12))
+        header.pack(fill="x")
+        ttk.Label(header, text="飞书 Markdown 图片助手", style="Heading.TLabel").pack(side="left", anchor="w")
+        ttk.Label(header, text="浏览器工作台", foreground=COLORS["blue"], font=("Microsoft YaHei UI", 10, "bold")).pack(side="right", anchor="s")
+
+        # A scrollable work area keeps every control reachable on small windows and high DPI.
+        footer = ttk.Frame(self, style="Card.TFrame", padding=(22, 10))
+        footer.pack(side="bottom", fill="x")
+        self.actions = ttk.Frame(footer, style="Card.TFrame")
+        self.actions.pack(fill="x")
+        self.start_button = ttk.Button(self.actions, text="开始 / 继续", style="Primary.TButton", command=lambda: self._start("run"))
+        self.stop_button = ttk.Button(self.actions, text="停止", command=self._stop, state="disabled")
+        self.retry_button = ttk.Button(self.actions, text="重试失败图片", command=lambda: self._start("retry"))
+        self.verify_button = ttk.Button(self.actions, text="刷新后复核", command=lambda: self._start("verify"))
+        self.code_button = ttk.Button(self.actions, text="恢复代码语言", command=lambda: self._start("code_languages"))
+
+        viewport = ttk.Frame(self)
+        viewport.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(viewport, background=COLORS["page"], highlightthickness=0, borderwidth=0)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.page_scrollbar = ttk.Scrollbar(viewport, orient="vertical", command=self.canvas.yview)
+        self.page_scrollbar.pack(side="right", fill="y")
+        self.canvas.configure(yscrollcommand=self.page_scrollbar.set)
+        shell = ttk.Frame(self.canvas, padding=(22, 0, 18, 18))
+        self.canvas_window = self.canvas.create_window((0, 0), window=shell, anchor="nw")
+        shell.bind("<Configure>", lambda _: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", self._canvas_resized)
+        self.bind_all("<MouseWheel>", self._scroll_page, add="+")
+
+        ttk.Label(shell, text="选择文件，打开目标文档，然后开始处理。", foreground=COLORS["muted"]).pack(anchor="w", pady=(0, 12))
+        self.setup = ttk.Frame(shell)
+        self.setup.pack(fill="x", pady=(0, 12))
+        self.doc_card = ttk.Frame(self.setup, style="Card.TFrame", padding=16)
+        self.settings_card = ttk.Frame(self.setup, style="Card.TFrame", padding=16)
+        doc = self.doc_card
+        ttk.Label(doc, text="01  选择 Markdown", style="Section.TLabel").grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(doc, text="选择单个文件或从文件夹中挑选", style="Muted.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(3, 10))
+        self.file_combo = ttk.Combobox(doc, textvariable=self.path, state="readonly", width=25)
+        self.file_combo.grid(row=2, column=0, columnspan=3, sticky="ew")
         self.file_combo.bind("<<ComboboxSelected>>", lambda _: self._preview())
         self.file_button = ttk.Button(doc, text="选择文件", command=self._choose_file)
-        self.file_button.grid(row=1, column=1, padx=(0, 5))
+        self.file_button.grid(row=3, column=0, sticky="w", pady=(9, 0), padx=(0, 8))
         self.folder_button = ttk.Button(doc, text="选择文件夹", command=self._choose_folder)
-        self.folder_button.grid(row=1, column=2)
-        ttk.Label(doc, textvariable=self.summary, style="Card.TLabel").grid(row=2, column=0, sticky="w", columnspan=4)
-        doc.columnconfigure(0, weight=1)
+        self.folder_button.grid(row=3, column=1, sticky="w", pady=(9, 0))
+        self.summary_label = ttk.Label(doc, textvariable=self.summary, style="Muted.TLabel", wraplength=420, justify="left")
+        self.summary_label.grid(row=4, column=0, columnspan=3, sticky="w", pady=(11, 0))
+        doc.columnconfigure(2, weight=1)
 
-        settings = ttk.Frame(shell, style="Card.TFrame", padding=14)
-        settings.pack(fill="x", pady=(0, 9))
-        ttk.Label(settings, text="2  打开飞书并选择处理方式", style="Section.TLabel").grid(row=0, column=0, columnspan=6, sticky="w")
-        self.browser_combo = ttk.Combobox(settings, textvariable=self.browser, values=("Microsoft Edge", "Google Chrome"), state="readonly", width=18)
-        self.browser_combo.grid(row=1, column=0, sticky="w", pady=(8, 3), padx=(0, 6))
-        self.open_button = ttk.Button(settings, text="打开助手浏览器", command=self._open, style="Primary.TButton")
-        self.open_button.grid(row=1, column=1, sticky="w", padx=(0, 12))
+        settings = self.settings_card
+        ttk.Label(settings, text="02  连接飞书文档", style="Section.TLabel").grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(settings, text="在助手浏览器中登录并打开目标文档", style="Muted.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(3, 8))
+        self.browser_combo = ttk.Combobox(settings, textvariable=self.browser, values=("Microsoft Edge", "Google Chrome"), state="readonly", width=15)
+        self.browser_combo.grid(row=2, column=0, sticky="ew", padx=(0, 8))
+        self.open_button = ttk.Button(settings, text="打开助手浏览器", command=self._open)
+        self.open_button.grid(row=2, column=1, columnspan=2, sticky="w")
         self.radio_import = ttk.Radiobutton(settings, text="导入到空白文档", variable=self.mode, value="import")
-        self.radio_import.grid(row=1, column=2, sticky="w", padx=(0, 10))
+        self.radio_import.grid(row=3, column=0, sticky="w", pady=(8, 0), padx=(0, 8))
         self.radio_repair = ttk.Radiobutton(settings, text="修复已有文档图片", variable=self.mode, value="repair")
-        self.radio_repair.grid(row=1, column=3, sticky="w")
-        ttk.Label(settings, text="粘贴方式", style="Card.TLabel").grid(row=2, column=0, sticky="w", pady=(7, 0))
+        self.radio_repair.grid(row=3, column=1, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(settings, text="粘贴方式", style="Muted.TLabel").grid(row=4, column=0, sticky="w", pady=(8, 0))
         self.paste_combo = ttk.Combobox(settings, textvariable=self.paste, state="readonly", width=20,
                                        values=("自动模拟粘贴", "兼容模式：使用系统剪贴板"))
-        self.paste_combo.grid(row=2, column=1, columnspan=2, sticky="w", pady=(7, 0))
-        ttk.Label(settings, text="仅保留一个目标飞书文档标签页；任务期间请勿编辑文档。", style="Card.TLabel").grid(row=3, column=0, columnspan=6, sticky="w", pady=(8, 0))
-        ttk.Label(settings, textvariable=self.target, style="Card.TLabel", wraplength=920).grid(row=4, column=0, columnspan=6, sticky="w", pady=(3, 0))
+        self.paste_combo.grid(row=4, column=1, columnspan=2, sticky="ew", pady=(8, 0))
+        self.target_label = ttk.Label(settings, textvariable=self.target, style="Muted.TLabel", wraplength=420, justify="left")
+        self.target_label.grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        settings.columnconfigure(1, weight=1)
 
-        result = ttk.Frame(shell, style="Card.TFrame", padding=14)
-        result.pack(fill="both", expand=True)
-        header = ttk.Frame(result, style="Card.TFrame")
-        header.pack(fill="x")
-        ttk.Label(header, text="3  图片清单与处理进度", style="Section.TLabel").pack(side="left")
-        ttk.Label(header, textvariable=self.status, style="Card.TLabel").pack(side="right")
+        result = ttk.Frame(shell, style="Card.TFrame", padding=16)
+        result.pack(fill="x")
+        result_header = ttk.Frame(result, style="Card.TFrame")
+        result_header.pack(fill="x")
+        ttk.Label(result_header, text="03  图片清单与进度", style="Section.TLabel").pack(side="left")
+        tk.Label(result_header, textvariable=self.status, bg=COLORS["blue_pale"], fg=COLORS["blue_dark"],
+                 font=("Microsoft YaHei UI", 9, "bold"), padx=10, pady=4).pack(side="right")
+        ttk.Label(result, text="仅保留一个目标文档标签页；处理期间请勿编辑文档。", style="Muted.TLabel").pack(anchor="w", pady=(3, 10))
+        self.latest_label = ttk.Label(result, textvariable=self.latest_message, style="Card.TLabel", justify="left")
+        self.latest_label.pack(anchor="w", pady=(0, 10))
+
+        stats = ttk.Frame(result, style="Card.TFrame")
+        stats.pack(fill="x", pady=(0, 10))
+        self.stat_values = {}
+        for key, label, background, foreground in (
+            ("total", "图片总数", COLORS["blue_pale"], COLORS["blue_dark"]),
+            ("displayed", "已显示", COLORS["teal_pale"], COLORS["teal"]),
+            ("pending", "待处理", "#F3F5FA", COLORS["ink"]),
+            ("failed", "失败", COLORS["orange_pale"], COLORS["orange"]),
+            ("unknown", "待确认", COLORS["purple_pale"], COLORS["purple"]),
+        ):
+            tile = tk.Frame(stats, bg=background, padx=10, pady=6)
+            tile.pack(side="left", fill="both", expand=True, padx=(0, 6))
+            value = tk.StringVar(value="0")
+            self.stat_values[key] = value
+            tk.Label(tile, text=label, bg=background, fg=foreground, font=("Microsoft YaHei UI", 9)).pack(anchor="w")
+            tk.Label(tile, textvariable=value, bg=background, fg=foreground, font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w")
+
         grid = ttk.Frame(result, style="Card.TFrame")
-        grid.pack(fill="both", expand=True, pady=(9, 8))
+        grid.pack(fill="both", expand=True)
         columns = ("number", "line", "source", "kind", "status", "detail")
-        self.tree = ttk.Treeview(grid, columns=columns, show="headings", selectmode="browse", height=6)
-        for column, title, width, stretch in (("number", "序号", 52, False), ("line", "行号", 56, False),
-                                              ("source", "图片引用", 260, True), ("kind", "类型", 60, False),
-                                              ("status", "状态", 112, False), ("detail", "说明", 260, True)):
+        self.tree = ttk.Treeview(grid, columns=columns, show="headings", selectmode="browse", height=5)
+        for column, title, width, stretch in (("number", "序号", 55, False), ("line", "行号", 58, False),
+                                              ("source", "图片引用", 270, True), ("kind", "类型", 62, False),
+                                              ("status", "状态", 130, False), ("detail", "说明", 220, True)):
             self.tree.heading(column, text=title)
-            self.tree.column(column, width=width, minwidth=45, stretch=stretch, anchor="w")
+            self.tree.column(column, width=width, minwidth=40, stretch=stretch, anchor="w")
+        self.tree.tag_configure("displayed", foreground=COLORS["teal"])
+        self.tree.tag_configure("failed", foreground=COLORS["orange"])
+        self.tree.tag_configure("unknown", foreground=COLORS["purple"])
+        self.tree.bind("<<TreeviewSelect>>", self._show_selected_image)
         scrollbar = ttk.Scrollbar(grid, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.tree.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
-        self.progress = ttk.Progressbar(result, mode="determinate")
-        self.progress.pack(fill="x", pady=(0, 8))
-        controls = ttk.Frame(result, style="Card.TFrame")
-        controls.pack(fill="x")
-        self.start_button = ttk.Button(controls, text="开始 / 继续", style="Primary.TButton", command=lambda: self._start("run"))
-        self.start_button.pack(side="left", padx=(0, 6))
-        self.retry_button = ttk.Button(controls, text="重试失败图片", command=lambda: self._start("retry"))
-        self.retry_button.pack(side="left", padx=(0, 6))
-        self.verify_button = ttk.Button(controls, text="刷新后复核", command=lambda: self._start("verify"))
-        self.verify_button.pack(side="left", padx=(0, 6))
-        self.code_button = ttk.Button(controls, text="恢复代码语言", command=lambda: self._start("code_languages"))
-        self.code_button.pack(side="left", padx=(0, 6))
-        self.stop_button = ttk.Button(controls, text="停止", command=self._stop, state="disabled")
-        self.stop_button.pack(side="left")
-        self.log = tk.Text(result, height=4, wrap="word", state="disabled", relief="flat", background="#f5f7fb",
-                           foreground="#46566f", font=("Microsoft YaHei UI", 9))
-        self.log.pack(fill="x", pady=(9, 0))
+        self.progress = ttk.Progressbar(result, mode="determinate", style="Workbench.Horizontal.TProgressbar")
+        self.progress.pack(fill="x", pady=(10, 4))
+        self.progress_caption = tk.StringVar(value="已处理 0 / 0 · 处理中 0")
+        ttk.Label(result, textvariable=self.progress_caption, style="Muted.TLabel").pack(anchor="w")
+        ttk.Label(result, text="选中图片的完整信息  ·  可选择并复制", style="Muted.TLabel").pack(anchor="w", pady=(10, 4))
+        detail_box = ttk.Frame(result, style="Card.TFrame")
+        detail_box.pack(fill="x")
+        self.detail_text = tk.Text(detail_box, height=3, wrap="word", state="disabled", relief="flat", padx=9, pady=6,
+                                   background="#F4F7FC", foreground=COLORS["ink"], font=("Microsoft YaHei UI", 9))
+        detail_scrollbar = ttk.Scrollbar(detail_box, orient="vertical", command=self.detail_text.yview)
+        self.detail_text.configure(yscrollcommand=detail_scrollbar.set)
+        self.detail_text.pack(side="left", fill="both", expand=True)
+        detail_scrollbar.pack(side="right", fill="y")
+        self._show_selected_image()
+        ttk.Label(result, text="运行日志", style="Muted.TLabel").pack(anchor="w", pady=(10, 4))
+        log_box = ttk.Frame(result, style="Card.TFrame")
+        log_box.pack(fill="x")
+        self.log = tk.Text(log_box, height=3, wrap="word", state="disabled", relief="flat", padx=9, pady=6,
+                           background="#F4F7FC", foreground=COLORS["ink"], font=("Microsoft YaHei UI", 9))
+        log_scrollbar = ttk.Scrollbar(log_box, orient="vertical", command=self.log.yview)
+        self.log.configure(yscrollcommand=log_scrollbar.set)
+        self.log.pack(side="left", fill="both", expand=True)
+        log_scrollbar.pack(side="right", fill="y")
+        self._layout_content()
         self._append("先选择文件，再打开助手浏览器并登录飞书。")
+
+    def _canvas_resized(self, event):
+        self.canvas.itemconfigure(self.canvas_window, width=event.width)
+        if self._layout_job is None:
+            self._layout_job = self.after_idle(self._layout_content)
+
+    def _layout_content(self):
+        self._layout_job = None
+        scale = float(self.tk.call("tk", "scaling")) / 1.33
+        width = max(self.canvas.winfo_width(), self.winfo_width() - 35)
+        wide = width >= max(860, round(860 * scale))
+        if wide != self._wide_layout:
+            self._wide_layout = wide
+            self.doc_card.grid_forget()
+            self.settings_card.grid_forget()
+            self.setup.columnconfigure(0, weight=1, uniform="setup" if wide else "")
+            self.setup.columnconfigure(1, weight=1 if wide else 0, uniform="setup" if wide else "")
+            self.doc_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6) if wide else 0)
+            self.settings_card.grid(row=0 if wide else 1, column=1 if wide else 0, sticky="nsew",
+                                    padx=(6, 0) if wide else 0, pady=0 if wide else (10, 0))
+        card_width = max(220, (width - 80) // 2 if wide else width - 80)
+        self.summary_label.configure(wraplength=card_width)
+        self.target_label.configure(wraplength=card_width)
+        self.latest_label.configure(wraplength=max(200, width - 100))
+        # The selected-row panel supplies the full detail when space is tight.
+        self.tree.configure(displaycolumns=("number", "line", "source", "kind", "status", "detail") if wide
+                            else ("number", "line", "source", "kind", "status"))
+
+        buttons = (self.start_button, self.stop_button, self.retry_button, self.verify_button, self.code_button)
+        needed = sum(button.winfo_reqwidth() + 8 for button in buttons)
+        wide_actions = max(self.actions.winfo_width(), self.winfo_width() - 44) >= needed
+        if wide_actions != self._wide_actions:
+            self._wide_actions = wide_actions
+            for button in buttons:
+                button.grid_forget()
+            for index, button in enumerate(buttons):
+                row = 0 if wide_actions or index < 2 else 1
+                column = index if row == 0 else index - 2
+                button.grid(row=row, column=column, sticky="w", padx=(0, 8), pady=(0, 6) if row == 0 and not wide_actions else 0)
+
+    def _scroll_page(self, event):
+        if event.widget.winfo_toplevel() is not self or event.widget in (self.tree, self.log, self.detail_text):
+            return
+        if event.delta:
+            self.canvas.yview_scroll(-int(event.delta / 120), "units")
+
+    def _show_selected_image(self, _event=None):
+        selected = self.tree.selection()
+        image = self._images.get(selected[0]) if selected else None
+        if image:
+            lines = [f"引用：{image.get('source', '')}"]
+            if not image.get("remote") and image.get("local_path"):
+                lines.append(f"本地路径：{image['local_path']}")
+            lines.append(f"状态：{STATUS.get(image.get('status'), image.get('status', ''))}")
+            if image.get("detail"):
+                lines.append(f"说明：{image['detail']}")
+            text = "\n".join(lines)
+        else:
+            text = "选择列表中的图片后，可在这里查看完整引用、路径和处理说明。"
+        self.detail_text.configure(state="normal")
+        self.detail_text.delete("1.0", "end")
+        self.detail_text.insert("1.0", text)
+        self.detail_text.configure(state="disabled")
 
     def _choose_file(self):
         path = filedialog.askopenfilename(title="选择 Markdown 文件", filetypes=[("Markdown", "*.md"), ("全部文件", "*.*")])
@@ -242,16 +417,36 @@ class Application(tk.Tk):
             messagebox.showerror("无法读取 Markdown", str(exc), parent=self)
 
     def _rows(self, images):
+        selected = self.tree.selection()
+        top = self.tree.yview()[0]
         self.tree.delete(*self.tree.get_children())
+        self._images = {}
         for image in images:
             detail = image.get("error", "")
             if image.get("status") == "PENDING" and not image.get("remote") and not Path(image.get("local_path") or "").is_file():
                 detail = "本地文件不存在或路径无效"
-            self.tree.insert("", "end", iid=str(image["index"]), values=(
+            iid = str(image["index"])
+            self._images[iid] = {**image, "detail": detail}
+            status = image.get("status", "PENDING")
+            tag = "displayed" if status in ("DISPLAYED", "RELOADED", "VERIFIED") else status.lower()
+            self.tree.insert("", "end", iid=iid, tags=(tag,), values=(
                 image["index"] + 1, image["line"], image["source"], "网络" if image["remote"] else "本地",
-                STATUS.get(image["status"], image["status"]), detail))
+                STATUS.get(status, status), detail))
+        if selected and selected[0] in self._images:
+            self.tree.selection_set(selected[0])
+            self.tree.yview_moveto(top)
+        elif self._images:
+            self.tree.selection_set(next(iter(self._images)))
+        self._show_selected_image()
+        counts = image_counts(images)
+        for key, value in self.stat_values.items():
+            value.set(str(counts[key]))
+        done = counts["displayed"] + counts["failed"] + counts["unknown"]
+        self.progress.configure(maximum=max(1, counts["total"]), value=done)
+        self.progress_caption.set(f"已处理 {done} / {counts['total']} · 处理中 {counts['inserting']}")
 
     def _append(self, message):
+        self.latest_message.set("最新动态：" + message)
         self.log.configure(state="normal")
         self.log.insert("end", f"{datetime.now():%H:%M:%S}  {message}\n")
         self.log.see("end")
