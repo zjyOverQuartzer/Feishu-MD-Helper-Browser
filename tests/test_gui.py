@@ -19,6 +19,8 @@ def test_image_counts_keep_failures_and_uncertain_results_separate():
 DESKTOP_CASES = [
     "test_rows_keep_selection_show_full_details_and_separate_outcomes",
     "test_preview_reports_missing_local_file_without_starting_a_task",
+    "test_scrollbars_hide_when_not_needed_and_support_drag_and_wheel",
+    "test_combobox_arrow_opens_menu_and_allows_selection",
     "test_start_stop_and_worker_events_keep_original_contract",
     "test_manual_location_dialog_allows_browser_switch_and_skip",
     *[f"test_workbench_reflows_and_controls_fit_at_multiple_scales[{width}-{height}-{scale}]"

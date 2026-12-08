@@ -73,6 +73,64 @@ def test_preview_reports_missing_local_file_without_starting_a_task(app, tmp_pat
     assert app.commands.empty()
 
 
+def test_scrollbars_hide_when_not_needed_and_support_drag_and_wheel(app):
+    app.geometry("720x560")
+    app.update()
+    style = gui.ttk.Style(app)
+    assert app.winfo_rgb(style.lookup(app.page_scrollbar.cget("style"), "troughcolor")) == app.winfo_rgb(app.canvas.cget("background"))
+    assert app.winfo_rgb(style.lookup(app.tree_scrollbar.cget("style"), "troughcolor")) == app.winfo_rgb(style.lookup("Treeview", "background"))
+    assert app.winfo_rgb(style.lookup(app.detail_scrollbar.cget("style"), "troughcolor")) == app.winfo_rgb(app.detail_text.cget("background"))
+    assert not app.tree_scrollbar.winfo_manager()
+    app._rows([image(i, "PENDING") for i in range(30)])
+    app.canvas.yview_moveto(1)
+    app.update()
+    bar = app.tree_scrollbar
+    assert bar.winfo_manager() == "pack"
+    assert app.page_scrollbar.winfo_manager() == "pack"
+    first, last = bar.get()
+    x = bar.winfo_width() // 2
+    y = max(1, round(bar.winfo_height() * (first + last) / 2))
+    bar.event_generate("<ButtonPress-1>", x=x, y=y)
+    bar.event_generate("<B1-Motion>", x=x, y=bar.winfo_height() - 2)
+    bar.event_generate("<ButtonRelease-1>", x=x, y=bar.winfo_height() - 2)
+    app.update()
+    assert app.tree.yview()[0] > 0.5
+
+    app.tree.yview_moveto(0)
+    page_before = app.canvas.yview()
+    bar.event_generate("<MouseWheel>", x=x, y=y, delta=-120)
+    app.update()
+    assert app.tree.yview()[0] > 0
+    assert app.canvas.yview() == page_before
+
+    app._rows([image(0, "FAILED", source="long/" * 300, error="错误详情")])
+    app.update()
+    assert not bar.winfo_manager()
+    assert app.detail_scrollbar.winfo_manager() == "pack"
+    app._rows([])
+    app.update()
+    assert not app.detail_scrollbar.winfo_manager()
+    for index in range(12):
+        app._append(f"测试日志 {index}")
+    app.update()
+    assert app.log_scrollbar.winfo_manager() == "pack"
+
+
+def test_combobox_arrow_opens_menu_and_allows_selection(app):
+    combo = app.paste_combo
+    combo.event_generate("<ButtonPress-1>", x=combo.winfo_width() - 8, y=combo.winfo_height() // 2)
+    combo.event_generate("<ButtonRelease-1>", x=combo.winfo_width() - 8, y=combo.winfo_height() // 2)
+    app.update()
+    popdown = app.tk.call("ttk::combobox::PopdownWindow", str(combo))
+    assert app.tk.getboolean(app.tk.call("winfo", "ismapped", popdown))
+    app.tk.call(f"{popdown}.f.l", "selection", "clear", 0, "end")
+    app.tk.call(f"{popdown}.f.l", "selection", "set", 1)
+    app.tk.call(f"{popdown}.f.l", "activate", 1)
+    app.tk.call("ttk::combobox::LBSelected", f"{popdown}.f.l")
+    app.update()
+    assert app.paste.get() == "兼容模式：使用系统剪贴板"
+
+
 def test_start_stop_and_worker_events_keep_original_contract(app, monkeypatch):
     errors = []
     monkeypatch.setattr(gui.messagebox, "showerror", lambda *args, **kwargs: errors.append(args))

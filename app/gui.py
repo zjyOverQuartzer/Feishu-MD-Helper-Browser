@@ -10,6 +10,8 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from PIL import Image, ImageDraw, ImageTk
+
 from .browser import BrowserSession, data_root
 from .code_languages import CodeLanguageRepair
 from .engine import TaskRunner
@@ -23,11 +25,77 @@ STATUS = {
 }
 
 COLORS = {
-    "page": "#F3F6FF", "card": "#FFFFFF", "ink": "#17233B", "muted": "#51627D",
-    "line": "#DCE4F3", "blue": "#315EFB", "blue_dark": "#254BCB", "blue_pale": "#EDF2FF",
-    "teal": "#087A70", "teal_pale": "#E6F8F3", "orange": "#B63E1D",
-    "orange_pale": "#FFF1E8", "purple": "#6D46B5", "purple_pale": "#F1ECFF",
+    "page": "#F5F6F8", "card": "#FFFFFF", "ink": "#202833", "muted": "#566170",
+    "line": "#DCE0E5", "blue": "#315EFB", "blue_dark": "#254BCB", "blue_pale": "#F0F2F5",
 }
+
+
+class AutoScrollbar(ttk.Scrollbar):
+    """Show a scrollbar only while its content can actually scroll."""
+
+    def set(self, first, last):
+        if float(first) <= 0 and float(last) >= 1:
+            self.pack_forget()
+        elif not self.winfo_manager():
+            self.pack(side="right", fill="y")
+        super().set(first, last)
+
+
+def _configure_control_styles(root, style):
+    """Keep ttk interactions while drawing understated, rounded controls."""
+    scale = float(root.tk.call("tk", "scaling")) / 1.33
+    width = max(12, round(12 * scale))
+    thumb_width = max(6, round(6 * scale))
+    cap = max(4, round(5 * scale))
+    height = cap * 2 + 2
+
+    def thumb(color):
+        picture = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(picture)
+        left = (width - thumb_width) // 2
+        draw.rounded_rectangle((left, 1, left + thumb_width - 1, height - 2), radius=thumb_width // 2, fill=color)
+        return ImageTk.PhotoImage(picture, master=root)
+
+    normal = thumb("#929DA9")
+    hover = thumb("#75818E")
+    pressed = thumb("#596674")
+    style.element_create("Workbench.Vertical.Scrollbar.thumb", "image", normal,
+                         ("pressed", pressed), ("active", hover), border=(0, cap, 0, cap), sticky="nswe")
+    scrollbar_layout = [
+        ("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+            ("Workbench.Vertical.Scrollbar.thumb", {"sticky": "nswe"}),
+        ]}),
+    ]
+    for name, background in (("Workbench.Vertical.TScrollbar", COLORS["page"]),
+                             ("Card.Vertical.TScrollbar", COLORS["card"])):
+        style.layout(name, scrollbar_layout)
+        style.configure(name, troughcolor=background, background=background, bordercolor=background,
+                        lightcolor=background, darkcolor=background, borderwidth=0, relief="flat")
+
+    side = max(22, round(22 * scale))
+    arrow = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(arrow)
+    center = side // 2
+    half = max(3, round(4 * scale))
+    line_width = max(1, round(1.5 * scale))
+    draw.line([(center - half, center - 2), (center, center + 2), (center + half, center - 2)],
+              fill="#657186", width=line_width, joint="curve")
+    arrow_image = ImageTk.PhotoImage(arrow, master=root)
+    style.element_create("Workbench.Combobox.downarrow", "image", arrow_image, sticky="")
+    style.layout("Workbench.TCombobox", [
+        ("Combobox.field", {"sticky": "nswe", "children": [
+            ("Workbench.Combobox.downarrow", {"side": "right", "sticky": ""}),
+            ("Combobox.padding", {"expand": True, "sticky": "nswe", "children": [
+                ("Combobox.textarea", {"sticky": "nswe"}),
+            ]}),
+        ]}),
+    ])
+    style.configure("Workbench.TCombobox", padding=(8, 5), font=("Microsoft YaHei UI", 10),
+                    foreground=COLORS["ink"], fieldbackground="white", background="white",
+                    bordercolor="#D7DCE5", lightcolor="white", darkcolor="white", borderwidth=1)
+    style.map("Workbench.TCombobox", fieldbackground=[("disabled", "#EDF0F5"), ("readonly", "white")],
+              foreground=[("disabled", "#66758C")], bordercolor=[("focus", COLORS["blue"])])
+    root._control_images = (normal, hover, pressed, arrow_image)
 
 
 def image_counts(images):
@@ -135,6 +203,7 @@ class Application(tk.Tk):
         self.manual_dialog = None
         self._images = {}
         self._layout_job = None
+        self._text_scroll_job = None
         self._wide_layout = None
         self._wide_actions = None
         self.commands, self.events, self.answers = queue.Queue(), queue.Queue(), queue.Queue()
@@ -158,25 +227,23 @@ class Application(tk.Tk):
         style.configure("Section.TLabel", background=COLORS["card"], foreground=COLORS["ink"], font=("Microsoft YaHei UI", 12, "bold"))
         style.configure("TRadiobutton", background=COLORS["card"], foreground=COLORS["ink"], font=("Microsoft YaHei UI", 10), padding=(0, 3))
         style.map("TRadiobutton", background=[("active", COLORS["card"])], foreground=[("disabled", "#66758C")])
-        style.configure("TButton", font=("Microsoft YaHei UI", 10), padding=(12, 7), background="#F2F5FC",
+        style.configure("TButton", font=("Microsoft YaHei UI", 10), padding=(12, 7), background="#F3F4F6",
                         foreground=COLORS["ink"], bordercolor=COLORS["line"], focusthickness=2)
-        style.map("TButton", background=[("disabled", "#EDF0F5"), ("active", "#E4EBFA")],
+        style.map("TButton", background=[("disabled", "#ECEEF1"), ("active", "#E8EAEE")],
                   foreground=[("disabled", "#66758C")])
         style.configure("Primary.TButton", foreground="white", background=COLORS["blue"], bordercolor=COLORS["blue"])
         style.map("Primary.TButton", foreground=[("disabled", "#455673"), ("!disabled", "white")],
                   background=[("disabled", "#DCE3F1"), ("active", COLORS["blue_dark"])],
                   bordercolor=[("disabled", "#DCE3F1"), ("active", COLORS["blue_dark"])])
-        style.configure("TCombobox", padding=5, font=("Microsoft YaHei UI", 10), fieldbackground="white")
-        style.map("TCombobox", fieldbackground=[("readonly", "white"), ("disabled", "#EDF0F5")],
-                  foreground=[("disabled", "#66758C")])
+        _configure_control_styles(self, style)
         style.configure("Treeview", rowheight=max(30, round(30 * float(self.tk.call("tk", "scaling")) / 1.33)),
                         font=("Microsoft YaHei UI", 10), background="white", fieldbackground="white",
                         foreground=COLORS["ink"], bordercolor=COLORS["line"], relief="flat")
         style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 9, "bold"),
-                        background="#EDF2FB", foreground=COLORS["ink"], relief="flat", padding=(5, 7))
+                        background="#F1F3F5", foreground=COLORS["ink"], relief="flat", padding=(5, 7))
         style.map("Treeview", background=[("selected", COLORS["blue"])], foreground=[("selected", "white")])
-        style.configure("Workbench.Horizontal.TProgressbar", background=COLORS["blue"], troughcolor="#E6ECFA",
-                        bordercolor="#E6ECFA", lightcolor=COLORS["blue"], darkcolor=COLORS["blue"], thickness=8)
+        style.configure("Workbench.Horizontal.TProgressbar", background=COLORS["blue"], troughcolor="#E8EAEE",
+                        bordercolor="#E8EAEE", lightcolor=COLORS["blue"], darkcolor=COLORS["blue"], thickness=8)
 
         header = ttk.Frame(self, padding=(24, 16, 24, 12))
         header.pack(fill="x")
@@ -198,7 +265,8 @@ class Application(tk.Tk):
         viewport.pack(fill="both", expand=True)
         self.canvas = tk.Canvas(viewport, background=COLORS["page"], highlightthickness=0, borderwidth=0)
         self.canvas.pack(side="left", fill="both", expand=True)
-        self.page_scrollbar = ttk.Scrollbar(viewport, orient="vertical", command=self.canvas.yview)
+        self.page_scrollbar = AutoScrollbar(viewport, orient="vertical", command=self.canvas.yview,
+                                             style="Workbench.Vertical.TScrollbar")
         self.page_scrollbar.pack(side="right", fill="y")
         self.canvas.configure(yscrollcommand=self.page_scrollbar.set)
         shell = ttk.Frame(self.canvas, padding=(22, 0, 18, 18))
@@ -215,7 +283,7 @@ class Application(tk.Tk):
         doc = self.doc_card
         ttk.Label(doc, text="01  选择 Markdown", style="Section.TLabel").grid(row=0, column=0, columnspan=3, sticky="w")
         ttk.Label(doc, text="选择单个文件或从文件夹中挑选", style="Muted.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(3, 10))
-        self.file_combo = ttk.Combobox(doc, textvariable=self.path, state="readonly", width=25)
+        self.file_combo = ttk.Combobox(doc, textvariable=self.path, state="readonly", width=25, style="Workbench.TCombobox")
         self.file_combo.grid(row=2, column=0, columnspan=3, sticky="ew")
         self.file_combo.bind("<<ComboboxSelected>>", lambda _: self._preview())
         self.file_button = ttk.Button(doc, text="选择文件", command=self._choose_file)
@@ -229,7 +297,8 @@ class Application(tk.Tk):
         settings = self.settings_card
         ttk.Label(settings, text="02  连接飞书文档", style="Section.TLabel").grid(row=0, column=0, columnspan=3, sticky="w")
         ttk.Label(settings, text="在助手浏览器中登录并打开目标文档", style="Muted.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(3, 8))
-        self.browser_combo = ttk.Combobox(settings, textvariable=self.browser, values=("Microsoft Edge", "Google Chrome"), state="readonly", width=15)
+        self.browser_combo = ttk.Combobox(settings, textvariable=self.browser, values=("Microsoft Edge", "Google Chrome"),
+                                          state="readonly", width=15, style="Workbench.TCombobox")
         self.browser_combo.grid(row=2, column=0, sticky="ew", padx=(0, 8))
         self.open_button = ttk.Button(settings, text="打开助手浏览器", command=self._open)
         self.open_button.grid(row=2, column=1, columnspan=2, sticky="w")
@@ -239,7 +308,7 @@ class Application(tk.Tk):
         self.radio_repair.grid(row=3, column=1, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Label(settings, text="粘贴方式", style="Muted.TLabel").grid(row=4, column=0, sticky="w", pady=(8, 0))
         self.paste_combo = ttk.Combobox(settings, textvariable=self.paste, state="readonly", width=20,
-                                       values=("自动模拟粘贴", "兼容模式：使用系统剪贴板"))
+                                       values=("自动模拟粘贴", "兼容模式：使用系统剪贴板"), style="Workbench.TCombobox")
         self.paste_combo.grid(row=4, column=1, columnspan=2, sticky="ew", pady=(8, 0))
         self.target_label = ttk.Label(settings, textvariable=self.target, style="Muted.TLabel", wraplength=420, justify="left")
         self.target_label.grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 0))
@@ -259,19 +328,16 @@ class Application(tk.Tk):
         stats = ttk.Frame(result, style="Card.TFrame")
         stats.pack(fill="x", pady=(0, 10))
         self.stat_values = {}
-        for key, label, background, foreground in (
-            ("total", "图片总数", COLORS["blue_pale"], COLORS["blue_dark"]),
-            ("displayed", "已显示", COLORS["teal_pale"], COLORS["teal"]),
-            ("pending", "待处理", "#F3F5FA", COLORS["ink"]),
-            ("failed", "失败", COLORS["orange_pale"], COLORS["orange"]),
-            ("unknown", "待确认", COLORS["purple_pale"], COLORS["purple"]),
+        for key, label in (
+            ("total", "图片总数"), ("displayed", "已显示"), ("pending", "待处理"),
+            ("failed", "失败"), ("unknown", "待确认"),
         ):
-            tile = tk.Frame(stats, bg=background, padx=10, pady=6)
+            tile = tk.Frame(stats, bg=COLORS["page"], padx=10, pady=6)
             tile.pack(side="left", fill="both", expand=True, padx=(0, 6))
             value = tk.StringVar(value="0")
             self.stat_values[key] = value
-            tk.Label(tile, text=label, bg=background, fg=foreground, font=("Microsoft YaHei UI", 9)).pack(anchor="w")
-            tk.Label(tile, textvariable=value, bg=background, fg=foreground, font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w")
+            tk.Label(tile, text=label, bg=COLORS["page"], fg=COLORS["muted"], font=("Microsoft YaHei UI", 9)).pack(anchor="w")
+            tk.Label(tile, textvariable=value, bg=COLORS["page"], fg=COLORS["ink"], font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w")
 
         grid = ttk.Frame(result, style="Card.TFrame")
         grid.pack(fill="both", expand=True)
@@ -282,14 +348,12 @@ class Application(tk.Tk):
                                               ("status", "状态", 130, False), ("detail", "说明", 220, True)):
             self.tree.heading(column, text=title)
             self.tree.column(column, width=width, minwidth=40, stretch=stretch, anchor="w")
-        self.tree.tag_configure("displayed", foreground=COLORS["teal"])
-        self.tree.tag_configure("failed", foreground=COLORS["orange"])
-        self.tree.tag_configure("unknown", foreground=COLORS["purple"])
         self.tree.bind("<<TreeviewSelect>>", self._show_selected_image)
-        scrollbar = ttk.Scrollbar(grid, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scrollbar.set)
+        self.tree_scrollbar = AutoScrollbar(grid, orient="vertical", command=self.tree.yview,
+                                             style="Card.Vertical.TScrollbar")
+        self.tree.configure(yscrollcommand=self.tree_scrollbar.set)
         self.tree.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
+        self.tree_scrollbar.pack(side="right", fill="y")
         self.progress = ttk.Progressbar(result, mode="determinate", style="Workbench.Horizontal.TProgressbar")
         self.progress.pack(fill="x", pady=(10, 4))
         self.progress_caption = tk.StringVar(value="已处理 0 / 0 · 处理中 0")
@@ -298,21 +362,25 @@ class Application(tk.Tk):
         detail_box = ttk.Frame(result, style="Card.TFrame")
         detail_box.pack(fill="x")
         self.detail_text = tk.Text(detail_box, height=3, wrap="word", state="disabled", relief="flat", padx=9, pady=6,
-                                   background="#F4F7FC", foreground=COLORS["ink"], font=("Microsoft YaHei UI", 9))
-        detail_scrollbar = ttk.Scrollbar(detail_box, orient="vertical", command=self.detail_text.yview)
-        self.detail_text.configure(yscrollcommand=detail_scrollbar.set)
+                                   background="#F5F6F8", foreground=COLORS["ink"], font=("Microsoft YaHei UI", 9))
+        self.detail_scrollbar = AutoScrollbar(detail_box, orient="vertical", command=self.detail_text.yview,
+                                              style="Workbench.Vertical.TScrollbar")
+        self.detail_text.configure(yscrollcommand=self.detail_scrollbar.set)
         self.detail_text.pack(side="left", fill="both", expand=True)
-        detail_scrollbar.pack(side="right", fill="y")
+        self.detail_scrollbar.pack(side="right", fill="y")
+        self.detail_text.bind("<Configure>", self._schedule_text_scroll_sync, add="+")
         self._show_selected_image()
         ttk.Label(result, text="运行日志", style="Muted.TLabel").pack(anchor="w", pady=(10, 4))
         log_box = ttk.Frame(result, style="Card.TFrame")
         log_box.pack(fill="x")
         self.log = tk.Text(log_box, height=3, wrap="word", state="disabled", relief="flat", padx=9, pady=6,
-                           background="#F4F7FC", foreground=COLORS["ink"], font=("Microsoft YaHei UI", 9))
-        log_scrollbar = ttk.Scrollbar(log_box, orient="vertical", command=self.log.yview)
-        self.log.configure(yscrollcommand=log_scrollbar.set)
+                           background="#F5F6F8", foreground=COLORS["ink"], font=("Microsoft YaHei UI", 9))
+        self.log_scrollbar = AutoScrollbar(log_box, orient="vertical", command=self.log.yview,
+                                           style="Workbench.Vertical.TScrollbar")
+        self.log.configure(yscrollcommand=self.log_scrollbar.set)
         self.log.pack(side="left", fill="both", expand=True)
-        log_scrollbar.pack(side="right", fill="y")
+        self.log_scrollbar.pack(side="right", fill="y")
+        self.log.bind("<Configure>", self._schedule_text_scroll_sync, add="+")
         self._layout_content()
         self._append("先选择文件，再打开助手浏览器并登录飞书。")
 
@@ -359,7 +427,24 @@ class Application(tk.Tk):
         if event.widget.winfo_toplevel() is not self or event.widget in (self.tree, self.log, self.detail_text):
             return
         if event.delta:
-            self.canvas.yview_scroll(-int(event.delta / 120), "units")
+            target = {self.tree_scrollbar: self.tree, self.detail_scrollbar: self.detail_text,
+                      self.log_scrollbar: self.log}.get(event.widget, self.canvas)
+            target.yview_scroll(-int(event.delta / 120), "units")
+
+    def _schedule_text_scroll_sync(self, _event=None):
+        # Tk's wrapped Text widget can report stale scrollbar fractions until
+        # its display lines are calculated, even after yscrollcommand fires.
+        if self._text_scroll_job is None:
+            self._text_scroll_job = self.after_idle(self._sync_text_scrollbars)
+
+    def _sync_text_scrollbars(self):
+        self._text_scroll_job = None
+        for text_name, bar_name in (("detail_text", "detail_scrollbar"), ("log", "log_scrollbar")):
+            widget = getattr(self, text_name, None)
+            scrollbar = getattr(self, bar_name, None)
+            if widget is not None and scrollbar is not None:
+                widget.count("1.0", "end", "displaylines")
+                scrollbar.set(*widget.yview())
 
     def _show_selected_image(self, _event=None):
         selected = self.tree.selection()
@@ -378,6 +463,7 @@ class Application(tk.Tk):
         self.detail_text.delete("1.0", "end")
         self.detail_text.insert("1.0", text)
         self.detail_text.configure(state="disabled")
+        self._schedule_text_scroll_sync()
 
     def _choose_file(self):
         path = filedialog.askopenfilename(title="选择 Markdown 文件", filetypes=[("Markdown", "*.md"), ("全部文件", "*.*")])
@@ -451,6 +537,7 @@ class Application(tk.Tk):
         self.log.insert("end", f"{datetime.now():%H:%M:%S}  {message}\n")
         self.log.see("end")
         self.log.configure(state="disabled")
+        self._schedule_text_scroll_sync()
 
     def _set_busy(self, value):
         self.busy = value
