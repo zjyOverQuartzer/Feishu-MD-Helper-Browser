@@ -17,7 +17,11 @@ class UncertainResult(EditorError):
     pass
 
 
-ROOT_SELECTORS = ("[data-fmh-editor]", "#docx .page-block-children", "#docx", "[class*='docx-editor']", "[class*='wiki-content']")
+BODY_SELECTOR = (
+    "#docx .page-block-children, "
+    ".ccm-scope.docx-in-wiki .page-block.root-block > .editor-kit-container > .page-block-children"
+)
+ROOT_SELECTORS = ("[data-fmh-editor]", BODY_SELECTOR, "#docx", "[class*='docx-editor']", "[class*='wiki-content']")
 
 
 def compact_text(value):
@@ -77,7 +81,7 @@ class RichEditor:
             # A newly created Feishu document may not create its first Slate
             # editable until the empty-body prompt receives a click.
             try:
-                body = frame.locator("#docx .page-block-children")
+                body = frame.locator(BODY_SELECTOR)
                 if body.count() == 1 and not body.locator('[contenteditable="true"]').count():
                     hint = frame.get_by_text('输入“/”快速插入内容', exact=False)
                     if hint.count() == 1 and hint.is_visible():
@@ -86,6 +90,7 @@ class RichEditor:
                 pass
             for selector in ROOT_SELECTORS:
                 try:
+                    previous_count = len(candidates)
                     if selector == "#docx":
                         container = frame.locator("#docx")
                         if container.count() == 1 and (container.locator(".page-block-children").count() or
@@ -101,7 +106,7 @@ class RichEditor:
                         if item.is_visible() and item.locator('[contenteditable="true"]').count() or (
                                 item.is_visible() and item.get_attribute("contenteditable") == "true"):
                             candidates.append((frame, item))
-                    if candidates:
+                    if len(candidates) > previous_count:
                         break
                 except PlaywrightError:
                     continue

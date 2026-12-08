@@ -630,6 +630,76 @@ def test_editor_does_not_bind_to_outer_shell_during_delayed_body_load(page):
     assert editor.snapshot()["text"] == "正文"
 
 
+@pytest.mark.parametrize("with_docx_shell", [False, True])
+def test_editor_wiki_body_imports_with_or_without_docx_shell(tmp_path, page, monkeypatch, with_docx_shell):
+    import app.engine as engine
+
+    wiki_body = '''<div class="bear-web-x-container ccm-scope docx-in-wiki">
+      <div class="page-block root-block"><div class="zone-container editor-kit-container">
+      <div class="page-block-children"><div id="editor" contenteditable="true"></div></div>
+      </div></div></div>'''
+    if with_docx_shell:
+        wiki_body = '<div id="docx">' + wiki_body + '</div>'
+    html = MOCK_HTML.replace(
+        '<div id="docx"><div id="editor" data-fmh-editor contenteditable="true"></div></div>',
+        wiki_body,
+    )
+    page.set_content(html.replace('<script>\n', '<script>\n(() => {\n', 1).replace(
+        '\n</script>', '\n})();\n</script>', 1,
+    ))
+    monkeypatch.setattr(engine, "EDITOR_LOAD_TIMEOUT_SECONDS", 1)
+    image(tmp_path / "wiki.png", "red")
+    journal = task(tmp_path, page, "飞书正文\n\n![图片](wiki.png)\n\n正文结束")
+
+    result = run(page, journal)
+
+    assert result["body_state"] == "DONE"
+    assert [item["status"] for item in result["images"]] == ["DISPLAYED"]
+    assert page.locator("#editor img").count() == 1
+    assert page.locator("#editor").inner_text().split() == ["飞书正文", "正文结束"]
+
+
+def test_editor_wiki_body_activates_empty_document(page):
+    page.set_content('''<div class="ccm-scope docx-in-wiki">
+      <div id="hint">输入“/”快速插入内容</div>
+      <div class="page-block root-block"><div class="editor-kit-container">
+      <div class="page-block-children"><div id="editor"></div></div>
+      </div></div></div>
+      <script>document.querySelector('#hint').onclick = () => {
+        document.querySelector('#editor').setAttribute('contenteditable', 'true');
+      };</script>''')
+
+    editor = RichEditor(page, allow_data_images=True)
+
+    assert editor.root.locator('[contenteditable="true"]').count() == 1
+    editor.assert_blank()
+
+
+def test_editor_wiki_body_rejects_multiple_candidates(page):
+    page.set_content('''<div id="docx"><div class="page-block-children">
+      <div contenteditable="true">正文一</div></div></div>
+      <div class="ccm-scope docx-in-wiki"><div class="page-block root-block">
+      <div class="editor-kit-container"><div class="page-block-children">
+      <div contenteditable="true">正文二</div></div></div></div></div>''')
+
+    with pytest.raises(EditorError, match="无法唯一识别"):
+        RichEditor(page, allow_data_images=True)
+
+
+def test_editor_wiki_body_rejects_candidates_in_separate_frames(page):
+    page.set_content('''<div id="docx"><div class="page-block-children">
+      <div contenteditable="true">正文一</div></div></div><iframe></iframe>''')
+    page.locator("iframe").evaluate('''frame => {
+      frame.contentDocument.body.innerHTML = `<div class="ccm-scope docx-in-wiki">
+        <div class="page-block root-block"><div class="editor-kit-container">
+        <div class="page-block-children"><div contenteditable="true">正文二</div></div>
+        </div></div></div>`;
+    }''')
+
+    with pytest.raises(EditorError, match="无法唯一识别"):
+        RichEditor(page, allow_data_images=True)
+
+
 def test_code_language_repair_waits_for_real_body_instead_of_toolbar(tmp_path, page):
     from app.code_languages import CodeLanguageRepair
 
