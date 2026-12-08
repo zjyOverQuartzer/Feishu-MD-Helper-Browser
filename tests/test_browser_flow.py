@@ -483,6 +483,92 @@ def test_recovery_scans_distant_last_image_and_rejects_ambiguity(tmp_path, candi
     assert bool(writes) is should_recover
 
 
+@pytest.mark.parametrize(
+    "exact_bytes,exact_pixels,previous_block,block_ids,suffix,should_recover",
+    [
+        (True, False, "previous", ["previous", "candidate"], "后续", True),
+        (False, True, "previous", ["previous", "candidate"], "后续", True),
+        (False, False, "previous", ["previous", "candidate"], "后续", False),
+        (True, False, "other", ["previous", "candidate"], "后续", False),
+        (True, False, "previous", ["previous", "other", "candidate"], "后续", False),
+        (True, False, "previous", ["previous", "candidate", "candidate"], "后续", False),
+        (True, False, "previous", ["previous", "candidate"], "错误位置", False),
+    ],
+)
+def test_recovery_scans_adjacent_images_only_with_exact_content(
+    tmp_path, exact_bytes, exact_pixels, previous_block, block_ids, suffix, should_recover,
+):
+    import hashlib
+    from types import SimpleNamespace
+
+    image(tmp_path / "b.png", "blue")
+    data = (tmp_path / "b.png").read_bytes()
+    first = {"index":0, "marker":"M0", "status":"DISPLAYED", "evidence":{"record_id":"previous"}}
+    second = {"index":1, "marker":"M1", "status":"UNKNOWN", "sha256":hashlib.sha256(data).hexdigest(),
+              "source":"b.png", "source_url":"", "local_path":str(tmp_path / "b.png"), "remote":False}
+    record = {"mode":"import", "images":[first, second]}
+
+    class VirtualizedEditor:
+        frame = SimpleNamespace(evaluate=lambda _: "navigation")
+        def scan_document_text(self, **_): return "较长前文后续"
+        def reveal_image_record(self, *_args, **_kwargs): return True
+        def guard_changed(self): return False
+        def snapshot(self):
+            return {"text":suffix, "images":[{"record_id":"candidate", "prefix":"", "loaded":True}]}
+        def image_similarity(self, _):
+            return [{"record_id":"candidate", "mae":0.1,
+                     "exact_bytes":exact_bytes, "exact_pixels":exact_pixels}]
+        def image_windows(self, **_):
+            yield {"text":suffix, "image_blocks":block_ids, "images":[
+                {"record_id":"previous", "prefix":"", "loaded":True},
+                {"record_id":"candidate", "previous_image_record_id":previous_block,
+                 "prefix":"", "loaded":True, "width":4, "height":4},
+            ]}
+
+    writes = []
+    runner = TaskRunner(None, SimpleNamespace(write=lambda value: writes.append(value)))
+    runner._assert_target = lambda _: None
+    result = runner._recover_unknown(VirtualizedEditor(), record, SimpleNamespace(plain_text="较长前文M0M1后续"), second)
+
+    assert result is should_recover
+    assert second["status"] == ("DISPLAYED" if should_recover else "UNKNOWN")
+    assert bool(writes) is should_recover
+
+
+def test_image_snapshot_and_similarity_report_exact_adjacent_images(tmp_path, page):
+    import base64
+
+    image(tmp_path / "a.png", "red")
+    image(tmp_path / "b.png", "blue")
+    data = (tmp_path / "b.png").read_bytes()
+    with Image.open(tmp_path / "b.png") as original:
+        original.save(tmp_path / "reencoded.png", compress_level=0)
+    assert (tmp_path / "reencoded.png").read_bytes() != data
+    page.set_content('''<div data-fmh-editor contenteditable="true">
+      <div data-block-type="image" data-record-id="previous"><img></div>
+      <div data-block-type="image" data-record-id="candidate"><img></div></div>''')
+    for i, path in enumerate((tmp_path / "a.png", tmp_path / "reencoded.png")):
+        src = "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+        page.locator("img").nth(i).evaluate("(img, src) => img.src = src", src)
+    page.wait_for_function("[...document.querySelectorAll('img')].every(i => i.complete && i.naturalWidth)")
+    editor = RichEditor(page, allow_data_images=True)
+
+    snapshot = editor.snapshot()
+    matches = {match["record_id"]: match for match in editor.image_similarity(data)}
+
+    assert snapshot["images"][1]["previous_image_record_id"] == "previous"
+    assert matches["candidate"]["exact_bytes"] is False
+    assert matches["candidate"]["exact_pixels"] is True
+    assert matches["previous"]["exact_bytes"] is False
+    assert matches["previous"]["exact_pixels"] is False
+
+    original_src = "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+    page.locator("img").nth(1).evaluate("(img, src) => img.src = src", original_src)
+    page.wait_for_function("document.querySelectorAll('img')[1].complete && document.querySelectorAll('img')[1].naturalWidth")
+    exact = {match["record_id"]: match for match in editor.image_similarity(data)}["candidate"]
+    assert exact["exact_bytes"] is True
+
+
 def test_retry_reports_images_that_remain_pending(tmp_path, page, monkeypatch):
     image(tmp_path / "a.png", "red")
     journal = task(tmp_path, page, "正文\n\n![a](a.png)\n\n![b](a.png)")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 from collections import Counter
+import hashlib
 import re
 import time
 
@@ -22,6 +23,7 @@ BODY_SELECTOR = (
     ".ccm-scope.docx-in-wiki .page-block.root-block > .editor-kit-container > .page-block-children"
 )
 ROOT_SELECTORS = ("[data-fmh-editor]", BODY_SELECTOR, "#docx", "[class*='docx-editor']", "[class*='wiki-content']")
+MAX_EXACT_IMAGE_PIXELS = 16 * 1024 * 1024
 
 
 def compact_text(value):
@@ -147,9 +149,13 @@ class RichEditor:
               }).map(img => {
                 const prefix=nodes.filter(n=>n.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_FOLLOWING)
                   .map(n=>n.data).join('');
+                const block=img.closest('[data-block-type="image"][data-record-id]');
+                const previous=block?.previousElementSibling;
                 return {src:img.currentSrc || img.getAttribute('src') || '', prefix,
                   block_id:img.closest('[data-block-id]')?.getAttribute('data-block-id') || '',
                   record_id:img.closest('[data-record-id]')?.getAttribute('data-record-id') || '',
+                  previous_image_record_id:previous?.matches('[data-block-type="image"][data-record-id]')
+                    ? previous.getAttribute('data-record-id') : '',
                   success:img.classList.contains('success'),
                   loaded:!!img.complete && img.naturalWidth > 0, width:img.naturalWidth, height:img.naturalHeight}; });
               const imageBlocks=[...root.querySelectorAll('[data-block-type="image"][data-record-id]')]
@@ -389,12 +395,14 @@ class RichEditor:
         return False
 
     def image_similarity(self, reference_png):
-        """Compare small rendered thumbnails without exposing page image URLs."""
+        """Compare thumbnails, original bytes and bounded decoded pixels."""
         import io
         from PIL import Image
         with Image.open(io.BytesIO(reference_png)) as im:
             width, height = im.size
             thumb = im.convert("RGB").resize((64, 64), Image.Resampling.BICUBIC).tobytes()
+            pixel_hash = (hashlib.sha256(im.convert("RGBA").tobytes()).hexdigest()
+                          if width * height <= MAX_EXACT_IMAGE_PIXELS else "")
         return self.root.evaluate("""async (root, data) => {
           const reference=Uint8Array.from(atob(data.thumb),c=>c.charCodeAt(0)), found=[];
           for(const img of root.querySelectorAll('img')) {
@@ -407,11 +415,34 @@ class RichEditor:
               const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(img,0,0,64,64);
               const pixels=ctx.getImageData(0,0,64,64).data;let diff=0;
               for(let i=0;i<4096;i++) for(let c=0;c<3;c++) diff+=Math.abs(pixels[i*4+c]-reference[i*3+c]);
-              found.push({record_id:block.getAttribute('data-record-id'),mae:diff/(4096*3)});
+              let exactBytes=false;
+              const src=img.currentSrc || img.getAttribute('src') || '';
+              if(src.startsWith('data:') || src.startsWith('blob:')) {
+                try {
+                  const bytes=await (await fetch(src)).arrayBuffer();
+                  const digest=await crypto.subtle.digest('SHA-256',bytes);
+                  const hash=[...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('');
+                  exactBytes=hash===data.sha256;
+                } catch(_) { /* A decoded-pixel comparison may still be available. */ }
+              }
+              let exactPixels=exactBytes;
+              if(!exactPixels && data.pixel_hash && img.naturalWidth===data.width && img.naturalHeight===data.height) {
+                try {
+                  const full=document.createElement('canvas');full.width=data.width;full.height=data.height;
+                  const context=full.getContext('2d',{willReadFrequently:true});context.drawImage(img,0,0);
+                  const pixels=context.getImageData(0,0,data.width,data.height).data;
+                  const digest=await crypto.subtle.digest('SHA-256',pixels);
+                  const hash=[...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('');
+                  exactPixels=hash===data.pixel_hash;
+                } catch(_) { /* A blocked pixel read leaves the recovery unconfirmed. */ }
+              }
+              found.push({record_id:block.getAttribute('data-record-id'),mae:diff/(4096*3),
+                exact_bytes:exactBytes,exact_pixels:exactPixels});
             } catch(_) { /* Cross-origin images cannot be checked safely. */ }
           }
           return found;
-        }""", {"thumb":base64.b64encode(thumb).decode("ascii"), "width":width, "height":height})
+        }""", {"thumb":base64.b64encode(thumb).decode("ascii"), "width":width, "height":height,
+              "sha256":hashlib.sha256(reference_png).hexdigest(), "pixel_hash":pixel_hash})
 
     def select_marker(self, marker, *, cancelled=None):
         result = self._find_text_across_document(marker, cancelled=cancelled)

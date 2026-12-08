@@ -339,9 +339,10 @@ class TaskRunner:
         prefix_tail, suffix_head = expected_prefix[-32:], expected_suffix[:32]
         candidates = {}
 
-        def collect(snapshot, similarities, *, allow_adjacent):
+        def collect(snapshot, similarities, *, allow_adjacent, require_exact_adjacency=False):
             actual = compact_text(snapshot["text"])
             visible_ids = [p.get("record_id") for p in snapshot["images"] if p.get("record_id")]
+            image_blocks = snapshot.get("image_blocks", [])
             for match in similarities:
                 if match["mae"] > 3.5 or not match["record_id"] or match["record_id"] in already_used:
                     continue
@@ -349,6 +350,15 @@ class TaskRunner:
                     prefix = compact_text(picture.get("prefix"))
                     adjacent = (allow_adjacent and previous_id in visible_ids and picture.get("record_id") in visible_ids
                                 and visible_ids.index(previous_id) + 1 == visible_ids.index(picture["record_id"]))
+                    if adjacent and require_exact_adjacency:
+                        # Across virtualized windows, adjacency is only safe when
+                        # both DOM blocks are direct siblings and content is exact.
+                        candidate_id = picture.get("record_id")
+                        adjacent = ((match.get("exact_bytes") is True or match.get("exact_pixels") is True)
+                                    and picture.get("previous_image_record_id") == previous_id
+                                    and visible_ids.count(previous_id) == visible_ids.count(candidate_id) == 1
+                                    and image_blocks.count(previous_id) == image_blocks.count(candidate_id) == 1
+                                    and image_blocks.index(previous_id) + 1 == image_blocks.index(candidate_id))
                     if (picture.get("record_id") == match["record_id"] and picture.get("loaded")
                             and actual.startswith(prefix) and (prefix.endswith(prefix_tail) or adjacent)
                             and actual[len(prefix):].startswith(suffix_head)):
@@ -361,7 +371,7 @@ class TaskRunner:
         if not candidates and prefix_tail and suffix_head and expected.count(prefix_tail + suffix_head) == 1:
             self.progress("正在跨长文档核对图片内容和前后位置", record)
             for window in editor.image_windows(cancelled=lambda: self.cancel.is_set() or editor.guard_changed()):
-                collect(window, editor.image_similarity(asset.data), allow_adjacent=False)
+                collect(window, editor.image_similarity(asset.data), allow_adjacent=True, require_exact_adjacency=True)
         if len(candidates) != 1 or editor.guard_changed():
             self.progress(f"未能唯一核对图片内容和位置（候选 {len(candidates)}），需要人工检查。", record)
             return False
